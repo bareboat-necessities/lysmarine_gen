@@ -5,11 +5,11 @@ const repository = 'bareboat-necessities/lysmarine_gen';
 const pageInfo = 'pageInfo { endCursor hasNextPage }';
 const categoryFields = 'id name slug emojiHTML description isAnswerable';
 const reactionFields = 'reactionGroups { content reactors { totalCount } }';
-const commentFields = `id url bodyHTML createdAt isMinimized
+const commentFields = `id url bodyHTML createdAt isAnswer isMinimized
   author { login avatarUrl url } ${reactionFields}`;
 const replyConnection = `${pageInfo} nodes { ${commentFields} }`;
 const commentConnection = `${pageInfo} nodes {
-  ${commentFields} isAnswer
+  ${commentFields}
   replies(first: 20) { ${replyConnection} }
 }`;
 
@@ -149,7 +149,8 @@ function listItem(thread) {
   return {
     id, number, title, body, url, createdAt, updatedAt, upvoteCount, author, category, closed,
     comments: { totalCount: comments.totalCount },
-    answered: comments.nodes.some((comment) => comment.isAnswer),
+    answered: comments.nodes.some((comment) =>
+      comment.isAnswer || comment.replies.nodes.some((reply) => reply.isAnswer)),
   };
 }
 
