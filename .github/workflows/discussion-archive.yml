@@ -1,0 +1,57 @@
+name: Sync public discussion archive
+
+on:
+  discussion:
+    types: [created, edited, deleted, transferred, pinned, unpinned, locked, unlocked, category_changed, answered, unanswered]
+  discussion_comment:
+    types: [created, edited, deleted]
+  schedule:
+    # Reactions have no Discussion webhook. Periodic runs also recover missed events.
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  discussions: read
+
+concurrency:
+  group: discussion-archive
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    if: github.repository == 'bareboat-necessities/lysmarine_gen'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # For manual runs, always use the version on the default branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Read public GitHub Discussions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OUT_DIR: ${{ runner.temp }}/discussion-archive
+        run: node .github/scripts/archive-discussions.mjs
+
+      - name: Publish the generated snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/discussion-archive"
+          git init --quiet --initial-branch=discussion-archive
+          git add --all
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit --quiet -m 'Refresh the public discussion archive'
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              push --force "https://github.com/$GITHUB_REPOSITORY.git" \
+              HEAD:refs/heads/discussion-archive
