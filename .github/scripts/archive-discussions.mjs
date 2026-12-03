@@ -1,5 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const repository = 'bareboat-necessities/lysmarine_gen';
 const pageInfo = 'pageInfo { endCursor hasNextPage }';
@@ -167,6 +169,37 @@ async function writeJson(destination, value) {
   await writeFile(destination, `${JSON.stringify(value)}\n`);
 }
 
+// GitHub's GraphQL discussion categories do not include section membership.
+async function loadSections(owner, categories) {
+  const pageUrl = `https://github.com/orgs/${owner}/discussions`;
+  try {
+    const response = await fetch(pageUrl, {
+      headers: { Accept: 'text/html' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`GitHub Discussions returned HTTP ${response.status}`);
+
+    const parser = fileURLToPath(new URL('./parse-discussion-sections.py', import.meta.url));
+    const result = spawnSync('python3', [parser], {
+      input: JSON.stringify({
+        pageUrl,
+        html: await response.text(),
+        categorySlugs: categories.map(({ slug }) => slug),
+      }),
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, PYTHONIOENCODING: 'utf-8' },
+      timeout: 5_000,
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(result.stderr.trim() || 'The GitHub sections parser failed');
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    console.warn(`Could not read GitHub discussion sections: ${error.message}`);
+    return undefined;
+  }
+}
+
 async function main() {
   if (process.env.GITHUB_REPOSITORY !== repository || !process.env.GITHUB_TOKEN) {
     throw new Error(`Set GITHUB_REPOSITORY to ${repository} and supply GITHUB_TOKEN`);
@@ -178,6 +211,7 @@ async function main() {
 
   const [owner, name] = repository.split('/');
   const { categories, discussions, pinned } = await loadRepository(owner, name);
+  const sections = loadSections(owner, categories);
   const byId = new Map();
   const comments = {};
   let commentCount = 0;
@@ -195,7 +229,7 @@ async function main() {
   const archivedAt = new Date().toISOString();
   const pinnedThreads = pinned.map((id) => byId.get(id)).filter(Boolean);
   const newest = Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  await writeJson(join(outDir, 'meta.json'), { archivedAt, categories, pinned: pinnedThreads });
+  await writeJson(join(outDir, 'meta.json'), { archivedAt, categories, pinned: pinnedThreads, sections: await sections });
   await writeJson(join(outDir, 'posts', 'index.json'), { archivedAt, discussions: newest });
   await writeJson(join(outDir, 'posts', 'comment-index.json'), { archivedAt, comments });
   console.log(`Archived ${byId.size} discussions, ${commentCount} comments, and ${replyCount} replies`);
