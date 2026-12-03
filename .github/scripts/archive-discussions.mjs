@@ -5,7 +5,7 @@ const repository = 'bareboat-necessities/lysmarine_gen';
 const pageInfo = 'pageInfo { endCursor hasNextPage }';
 const categoryFields = 'id name slug emojiHTML description isAnswerable';
 const reactionFields = 'reactionGroups { content reactors { totalCount } }';
-const commentFields = `id url bodyHTML createdAt isAnswer isMinimized
+const commentFields = `id url bodyHTML bodyText createdAt isAnswer isMinimized
   author { login avatarUrl url } ${reactionFields}`;
 const replyConnection = `${pageInfo} nodes { ${commentFields} }`;
 const commentConnection = `${pageInfo} nodes {
@@ -117,7 +117,7 @@ function neutralReactions(reactionGroups) {
 }
 
 function archiveReply(reply) {
-  const { isMinimized, reactionGroups, ...publicFields } = reply;
+  const { isMinimized, bodyText, reactionGroups, ...publicFields } = reply;
   return { ...publicFields, reactionGroups: neutralReactions(reactionGroups) };
 }
 
@@ -125,22 +125,30 @@ async function archiveThread(thread) {
   const { comments, reactionGroups, ...fields } = thread;
   const allComments = await collectPages(comments, (after) => loadComments(thread.id, after));
   const nodes = [];
+  const searchEntries = [];
   for (const comment of allComments) {
     if (comment.isMinimized) continue;
     const { replies, ...replyFields } = comment;
     const allReplies = await collectPages(replies, (after) => loadReplies(comment.id, after));
-    const publicReplies = allReplies.filter((reply) => !reply.isMinimized).map(archiveReply);
+    const publicReplies = allReplies.filter((reply) => !reply.isMinimized);
+    const archivedReplies = publicReplies.map(archiveReply);
+    searchEntries.push(comment, ...publicReplies);
     nodes.push({
       ...archiveReply(replyFields),
-      replies: { totalCount: publicReplies.length, nodes: publicReplies },
+      replies: { totalCount: archivedReplies.length, nodes: archivedReplies },
     });
   }
 
   return {
-    ...fields,
-    viewerHasUpvoted: false,
-    reactionGroups: neutralReactions(reactionGroups),
-    comments: { totalCount: nodes.length, pageInfo: { endCursor: null, hasNextPage: false }, nodes },
+    thread: {
+      ...fields,
+      viewerHasUpvoted: false,
+      reactionGroups: neutralReactions(reactionGroups),
+      comments: { totalCount: nodes.length, pageInfo: { endCursor: null, hasNextPage: false }, nodes },
+    },
+    searchComments: searchEntries
+      .map(({ id, bodyText }) => ({ id, text: bodyText }))
+      .filter(({ text }) => text.trim()),
   };
 }
 
@@ -171,12 +179,14 @@ async function main() {
   const [owner, name] = repository.split('/');
   const { categories, discussions, pinned } = await loadRepository(owner, name);
   const byId = new Map();
+  const comments = {};
   let commentCount = 0;
   let replyCount = 0;
   for (const discussion of discussions) {
-    const thread = await archiveThread(discussion);
+    const { thread, searchComments } = await archiveThread(discussion);
     const summary = listItem(thread);
     byId.set(thread.id, summary);
+    if (searchComments.length) comments[thread.number] = searchComments;
     commentCount += thread.comments.totalCount;
     for (const comment of thread.comments.nodes) replyCount += comment.replies.totalCount;
     await writeJson(join(outDir, 'posts', String(thread.number), 'content.json'), thread);
@@ -187,6 +197,7 @@ async function main() {
   const newest = Array.from(byId.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   await writeJson(join(outDir, 'meta.json'), { archivedAt, categories, pinned: pinnedThreads });
   await writeJson(join(outDir, 'posts', 'index.json'), { archivedAt, discussions: newest });
+  await writeJson(join(outDir, 'posts', 'comment-index.json'), { archivedAt, comments });
   console.log(`Archived ${byId.size} discussions, ${commentCount} comments, and ${replyCount} replies`);
 }
 
